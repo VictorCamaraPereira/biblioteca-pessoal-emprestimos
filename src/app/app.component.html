@@ -1,0 +1,342 @@
+<header>
+  <div class="placa">
+    <div class="placa-linha">Biblioteca pessoal · Ficha de empréstimo</div>
+    <h1>O Fichário</h1>
+    <p>Quem pegou, quando volta, quem tá atrasado — carimbado na ficha.</p>
+  </div>
+  @if (usuario(); as dono) {
+    <p class="dono-fichario">
+      <span class="carimbo verde">Ficha de {{ dono.nome }}</span>
+      <span class="dono-email">{{ dono.email }}</span>
+      <button type="button" (click)="sair()">Sair</button>
+    </p>
+  }
+</header>
+
+@if (!usuario()) {
+  <main>
+    <section class="ficha-larga ficha-acesso" aria-label="Entrar ou criar conta">
+      <h2>{{ modoAuth() === 'criar' ? 'Ficha de leitor novo' : 'Apresenta tua ficha, leitor' }}</h2>
+      <p class="acesso-texto">
+        Cada conta tem a própria estante e os próprios empréstimos —
+        ninguém mexe no fichário do outro.
+      </p>
+      <nav class="abas abas-acesso" aria-label="Entrar ou criar conta">
+        <button type="button" [class.ativa]="modoAuth() === 'entrar'" (click)="trocarModoAuth('entrar')">Entrar</button>
+        <button type="button" [class.ativa]="modoAuth() === 'criar'" (click)="trocarModoAuth('criar')">Criar conta</button>
+      </nav>
+      <form class="form-acesso" (ngSubmit)="enviarAuth()">
+        @if (modoAuth() === 'criar') {
+          <label>Teu nome
+            <input [ngModel]="authNome()" (ngModelChange)="authNome.set($event)"
+                   name="authNome" placeholder="Ex.: Ana Leitora" autocomplete="name">
+          </label>
+        }
+        <label>E-mail
+          <input type="email" [ngModel]="authEmail()" (ngModelChange)="authEmail.set($event)"
+                 name="authEmail" placeholder="voce@exemplo.com" autocomplete="email">
+        </label>
+        <label>Senha
+          <input type="password" [ngModel]="authSenha()" (ngModelChange)="authSenha.set($event)"
+                 name="authSenha" placeholder="Mínimo 6 caracteres"
+                 [attr.autocomplete]="modoAuth() === 'criar' ? 'new-password' : 'current-password'">
+        </label>
+        @if (modoAuth() === 'criar') {
+          <label>Confirmar senha
+            <input type="password" [ngModel]="authConfirmacao()" (ngModelChange)="authConfirmacao.set($event)"
+                   name="authConfirmacao" placeholder="Repete a senha" autocomplete="new-password">
+          </label>
+        }
+        @if (authErros().length > 0) {
+          <div class="mensagem erro" role="alert">
+            @for (erro of authErros(); track erro) { <div>{{ erro }}</div> }
+          </div>
+        }
+        <button class="primario" type="submit" [disabled]="authOcupado()">
+          {{ authOcupado() ? 'Carimbando…' : (modoAuth() === 'criar' ? 'Criar conta e abrir o fichário' : 'Entrar no fichário') }}
+        </button>
+      </form>
+      <p class="miudo acesso-miudo">
+        Conta local, sem servidor: fica só neste navegador e a senha é
+        guardada só como hash (PBKDF2 com salt) — nada de senha em texto puro.
+      </p>
+    </section>
+  </main>
+} @else {
+<main>
+  @if (atrasados().length > 0) {
+    <div class="aviso-atraso" role="alert">
+      <span class="carimbo vermelho">Atrasado</span>
+      {{ atrasados().length }} livro(s) passaram do prazo:
+      @for (e of atrasados(); track e.id) {
+        <strong>{{ livroPorId(e.livroId)?.titulo }}</strong> com {{ e.pessoa }}
+        ({{ diasAtraso(e, hoje) }} dia(s)){{ $last ? '.' : ' · ' }}
+      }
+    </div>
+  }
+
+  @if (mensagem(); as msg) {
+    <div class="mensagem" [class.erro]="msg.erro" role="status">{{ msg.texto }}</div>
+  }
+
+  <section class="resumo" aria-label="Resumo do acervo">
+    <div><strong>{{ stats().totalLivros }}</strong><span>livros na estante</span></div>
+    <div><strong>{{ stats().lidos }}</strong><span>lidos</span></div>
+    <div><strong>{{ stats().paginasLidas }}</strong><span>páginas lidas</span></div>
+    <div><strong>{{ stats().emprestadosAgora }}</strong><span>emprestados</span></div>
+    <div [class.destaque]="stats().atrasadosAgora > 0">
+      <strong>{{ stats().atrasadosAgora }}</strong><span>atrasados</span>
+    </div>
+    @if (stats().notaMedia !== null) {
+      <div><strong>{{ stats().notaMedia!.toFixed(1).replace('.', ',') }}</strong><span>nota média</span></div>
+    }
+  </section>
+
+  <nav class="abas" aria-label="Seções">
+    <button [class.ativa]="aba() === 'estante'" (click)="aba.set('estante')">Estante</button>
+    <button [class.ativa]="aba() === 'emprestimos'" (click)="aba.set('emprestimos')">
+      Fichas de empréstimo ({{ emprestimosAtivos().length }})
+    </button>
+    <button [class.ativa]="aba() === 'novo'" (click)="aba.set('novo')">
+      {{ editandoId() ? 'Editando ficha' : 'Nova ficha' }}
+    </button>
+  </nav>
+
+  @if (aba() === 'estante') {
+    <section class="filtros">
+      <input type="search" placeholder="Buscar título, autor ou ISBN…"
+             [ngModel]="busca()" (ngModelChange)="busca.set($event)" aria-label="Buscar">
+      <select [ngModel]="filtroGenero()" (ngModelChange)="filtroGenero.set($event)" aria-label="Gênero">
+        <option value="">Todos os gêneros</option>
+        @for (g of generos; track g) { <option [value]="g">{{ g }}</option> }
+      </select>
+      <select [ngModel]="filtroStatus()" (ngModelChange)="filtroStatus.set($event)" aria-label="Status de leitura">
+        <option value="">Qualquer leitura</option>
+        <option value="quero-ler">Quero ler</option>
+        <option value="lendo">Lendo</option>
+        <option value="lido">Lido</option>
+      </select>
+      <select [ngModel]="filtroSituacao()" (ngModelChange)="filtroSituacao.set($event)" aria-label="Situação">
+        <option value="todos">Na estante e fora</option>
+        <option value="na-estante">Só na estante</option>
+        <option value="emprestados">Só emprestados</option>
+        <option value="atrasados">Só atrasados</option>
+      </select>
+      <select [ngModel]="ordenacao()" (ngModelChange)="ordenacao.set($event)" aria-label="Ordenação">
+        <option value="titulo">Ordenar por título</option>
+        <option value="autor">Ordenar por autor</option>
+        <option value="ano">Ordenar por ano</option>
+        <option value="recentes">Mais recentes</option>
+      </select>
+    </section>
+
+    @if (livrosVisiveis().length === 0) {
+      <p class="vazio">Nenhuma ficha bate com esse filtro. Ajusta a busca ou cadastra um livro novo.</p>
+    }
+
+    <section class="grade">
+      @for (livro of livrosVisiveis(); track livro.id) {
+        @let ativo = emprestimoAtivo(livro.id);
+        <article class="ficha" [class.emprestado]="!!ativo">
+          <div class="lombada" [style.background]="livro.corLombada"></div>
+          <div class="ficha-corpo">
+            <h2>{{ livro.titulo }}</h2>
+            <p class="autor">{{ livro.autor }}@if (livro.ano) { · {{ livro.ano }} }</p>
+            <p class="meta">
+              {{ livro.genero }}
+              @if (livro.paginas) { · {{ livro.paginas }} pág. }
+              @if (livro.isbn) { · ISBN {{ livro.isbn }} }
+            </p>
+            @if (livro.nota !== null) {
+              <p class="estrelas" [attr.aria-label]="'Nota ' + livro.nota + ' de 5'">{{ estrelas(livro.nota) }}</p>
+            }
+            @if (livro.resenha) { <p class="resenha">“{{ livro.resenha }}”</p> }
+
+            @if (ativo) {
+              <div class="situacao">
+                <span class="carimbo" [class.vermelho]="estaAtrasado(ativo)" [class.verde]="!estaAtrasado(ativo)">
+                  {{ estaAtrasado(ativo) ? 'Atrasado' : 'Emprestado' }}
+                </span>
+                <span>com <strong>{{ ativo.pessoa }}</strong> desde {{ formatarData(ativo.emprestadoEm) }},
+                  volta {{ formatarData(ativo.devolucaoPrevista) }}
+                  @if (estaAtrasado(ativo)) { ({{ diasAtraso(ativo, hoje) }} dia(s) de atraso) }
+                </span>
+              </div>
+            } @else {
+              <div class="situacao"><span class="carimbo verde">Na estante</span></div>
+            }
+
+            <div class="acoes">
+              <select [ngModel]="livro.status" (ngModelChange)="trocarStatus(livro, $event)"
+                      [attr.aria-label]="'Status de leitura de ' + livro.titulo">
+                <option value="quero-ler">Quero ler</option>
+                <option value="lendo">Lendo</option>
+                <option value="lido">Lido</option>
+              </select>
+              @if (!ativo) {
+                <button class="primario" (click)="abrirEmprestimo(livro)">Emprestar</button>
+              } @else {
+                <button class="primario" (click)="registrarDevolucao(ativo)">Devolveu</button>
+                <button (click)="renovarPrazo(ativo)">+14 dias</button>
+              }
+              <button (click)="editarLivro(livro)">Editar</button>
+              <button class="perigo" (click)="excluir(livro)">Excluir</button>
+            </div>
+
+            @if (emprestandoLivroId() === livro.id) {
+              <form class="form-emprestimo" (ngSubmit)="confirmarEmprestimo()">
+                <label>Pra quem?
+                  <input required [ngModel]="pessoaEmprestimo()" (ngModelChange)="pessoaEmprestimo.set($event)"
+                         name="pessoa" placeholder="Nome da pessoa">
+                </label>
+                <label>Prazo (dias)
+                  <input type="number" min="1" max="365" [ngModel]="prazoEmprestimo()"
+                         (ngModelChange)="prazoEmprestimo.set($event)" name="prazo">
+                </label>
+                <label>Observação
+                  <input [ngModel]="observacaoEmprestimo()" (ngModelChange)="observacaoEmprestimo.set($event)"
+                         name="observacao" placeholder="opcional">
+                </label>
+                <div class="acoes">
+                  <button class="primario" type="submit">Carimbar empréstimo</button>
+                  <button type="button" (click)="emprestandoLivroId.set(null)">Cancelar</button>
+                </div>
+              </form>
+            }
+          </div>
+        </article>
+      }
+    </section>
+  }
+
+  @if (aba() === 'emprestimos') {
+    <section class="ficha-larga">
+      <h2>Fora da estante agora ({{ emprestimosAtivos().length }})</h2>
+      @if (emprestimosAtivos().length === 0) {
+        <p class="vazio">Nenhum livro emprestado. Estante completa, coração tranquilo.</p>
+      } @else {
+        <table>
+          <thead><tr><th>Livro</th><th>Com quem</th><th>Saiu</th><th>Volta</th><th>Situação</th><th></th></tr></thead>
+          <tbody>
+            @for (e of emprestimosAtivos(); track e.id) {
+              <tr [class.atrasado]="estaAtrasado(e)">
+                <td><strong>{{ livroPorId(e.livroId)?.titulo }}</strong>
+                  @if (e.observacao) { <div class="obs">{{ e.observacao }}</div> }</td>
+                <td>{{ e.pessoa }}</td>
+                <td>{{ formatarData(e.emprestadoEm) }}</td>
+                <td>{{ formatarData(e.devolucaoPrevista) }}</td>
+                <td>
+                  @if (estaAtrasado(e)) {
+                    <span class="carimbo vermelho">{{ diasAtraso(e, hoje) }}d atraso</span>
+                  } @else {
+                    <span class="carimbo verde">em dia</span>
+                  }
+                </td>
+                <td class="acoes">
+                  <button class="primario" (click)="registrarDevolucao(e)">Devolveu</button>
+                  <button (click)="renovarPrazo(e)">+14 dias</button>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      }
+
+      <h2>Histórico de devoluções ({{ emprestimosEncerrados().length }})</h2>
+      @if (emprestimosEncerrados().length === 0) {
+        <p class="vazio">Nenhuma devolução registrada ainda.</p>
+      } @else {
+        <table>
+          <thead><tr><th>Livro</th><th>Quem pegou</th><th>Saiu</th><th>Voltou</th><th>Ficou fora</th><th></th></tr></thead>
+          <tbody>
+            @for (e of emprestimosEncerrados(); track e.id) {
+              <tr>
+                <td>{{ livroPorId(e.livroId)?.titulo ?? '(livro excluído)' }}</td>
+                <td>{{ e.pessoa }}</td>
+                <td>{{ formatarData(e.emprestadoEm) }}</td>
+                <td>{{ formatarData(e.devolvidoEm) }}</td>
+                <td>{{ diasFora(e, hoje) }} dia(s)</td>
+                <td>
+                  @if (diasAtraso(e, hoje) > 0) {
+                    <span class="carimbo vermelho">voltou {{ diasAtraso(e, hoje) }}d tarde</span>
+                  } @else {
+                    <span class="carimbo verde">no prazo</span>
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      }
+    </section>
+  }
+
+  @if (aba() === 'novo') {
+    <section class="ficha-larga">
+      <h2>{{ editandoId() ? 'Corrigir a ficha' : 'Nova ficha de catalogação' }}</h2>
+      <form class="form-livro" (ngSubmit)="salvarLivro()">
+        <label>Título *
+          <input required maxlength="200" [ngModel]="form().titulo"
+                 (ngModelChange)="atualizarForm('titulo', $event)" name="titulo">
+        </label>
+        <label>Autor *
+          <input required [ngModel]="form().autor"
+                 (ngModelChange)="atualizarForm('autor', $event)" name="autor">
+        </label>
+        <label>Gênero
+          <select [ngModel]="form().genero" (ngModelChange)="atualizarForm('genero', $event)" name="genero">
+            @for (g of generos; track g) { <option [value]="g">{{ g }}</option> }
+          </select>
+        </label>
+        <label>Ano
+          <input type="number" [ngModel]="form().ano"
+                 (ngModelChange)="atualizarForm('ano', $event)" name="ano" placeholder="1899">
+        </label>
+        <label>Páginas
+          <input type="number" min="1" [ngModel]="form().paginas"
+                 (ngModelChange)="atualizarForm('paginas', $event)" name="paginas">
+        </label>
+        <label>ISBN (opcional, com dígito verificador)
+          <input [ngModel]="form().isbn" (ngModelChange)="atualizarForm('isbn', $event)"
+                 name="isbn" placeholder="978-85-…">
+        </label>
+        <label>Leitura
+          <select [ngModel]="form().status" (ngModelChange)="atualizarForm('status', $event)" name="status">
+            <option value="quero-ler">Quero ler</option>
+            <option value="lendo">Lendo</option>
+            <option value="lido">Lido</option>
+          </select>
+        </label>
+        @if (form().status === 'lido') {
+          <label>Nota (0 a 5)
+            <input type="number" min="0" max="5" step="0.5" [ngModel]="form().nota"
+                   (ngModelChange)="atualizarForm('nota', $event)" name="nota">
+          </label>
+        }
+        <label class="larga">Resenha curta
+          <textarea rows="3" [ngModel]="form().resenha"
+                    (ngModelChange)="atualizarForm('resenha', $event)" name="resenha"
+                    placeholder="O que você achou, em uma ou duas frases"></textarea>
+        </label>
+        <div class="acoes larga">
+          <button class="primario" type="submit">{{ editandoId() ? 'Salvar ficha' : 'Catalogar livro' }}</button>
+          @if (editandoId()) { <button type="button" (click)="cancelarEdicao()">Cancelar</button> }
+        </div>
+      </form>
+    </section>
+  }
+
+  <footer>
+    <p>Dados guardados só neste navegador (localStorage), isolados por conta. Backup é vida:</p>
+    <div class="acoes centro">
+      <button (click)="exportar()">Exportar backup JSON</button>
+      <label class="botao-arquivo">
+        Importar backup
+        <input type="file" accept="application/json" hidden (change)="importar($event)">
+      </label>
+      <button class="perigo" (click)="apagarTudo()">Apagar tudo</button>
+    </div>
+    <p class="miudo">Angular + TypeScript · exemplos da primeira abertura de cada conta são fictícios, apaga sem dó.</p>
+  </footer>
+</main>
+}

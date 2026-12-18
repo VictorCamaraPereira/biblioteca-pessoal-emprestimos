@@ -1,0 +1,23 @@
+/* Ficha de biblioteca antiga: papel creme pautado, tinta azul-marinho,
+   carimbos gastos. Nada de neon. */
+:root {
+  --papel: #f6efdc;
+  --papel-escuro: #eadfc2;
+  --tinta: #26355c;
+  --tinta-suave: #5a6480;
+  --madeira: #3e2f23;
+  --vermelho-carimbo: #a63a2e;
+  --verde-carimbo: #3f6b4a;
+  --linha: rgba(38, 53, 92, 0.18);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background:
+    repeating-linear-gradient(90deg, rgba(62,47,35,.06) 0 2px, transparent 2px 90px),
+    linear-gradient(180deg, #d9c9a3, #c9b586);
+  color: var(--tinta);
+  font-family: Georgia, 'Times New Roman', serif;
+  min-height: 100vh;
+}
+button, input, select, textarea { font-family: inherit; }
