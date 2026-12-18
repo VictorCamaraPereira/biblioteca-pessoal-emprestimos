@@ -1,9 +1,21 @@
 // Banco no Blob privado com backend falso fiel (ETag + conflito):
 // conta/sessão/dados sobrevivem a "cold start" (instância nova, mesmo
 // backend), isolam por conta e nunca guardam senha/token em claro.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// SDK minificado: erro de ETag vem com nome trocado, sem statusCode.
+vi.mock("@vercel/blob", () => {
+  class BlobPreconditionFailedError extends Error {
+    constructor() { super("Precondition failed: ETag mismatch."); this.name = "ac"; }
+  }
+  return {
+    BlobPreconditionFailedError,
+    get: vi.fn(async () => null),
+    put: vi.fn(async () => { throw new BlobPreconditionFailedError(); }),
+  };
+});
 import {
-  ConflitoBanco, CONFIG_BANCO, criarBanco,
+  ConflitoBanco, CONFIG_BANCO, backendBlob, criarBanco,
   type BackendBanco, type EstadoBanco,
 } from "../../api/banco";
 
@@ -112,5 +124,14 @@ describe("banco (Blob privado)", () => {
     const saude = await banco.processar({ metodo: "GET", rota: "saude" });
     expect(saude.status).toBe(200);
     expect((saude.corpo as any).app).toBe(CONFIG_BANCO.app);
+  });
+});
+
+describe("regressão QA 18/12 (ETag do Blob no ar)", () => {
+  it("erro minificado de ETag vira ConflitoBanco (retry), não 500", async () => {
+    const backend = backendBlob("teste/estado.json");
+    await expect(
+      backend.salvar({ versao: 1, usuarios: [], sessoes: [], dados: {} }, "etag-velho"),
+    ).rejects.toBeInstanceOf(ConflitoBanco);
   });
 });
