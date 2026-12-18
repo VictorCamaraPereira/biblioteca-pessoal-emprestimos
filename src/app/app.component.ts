@@ -8,13 +8,17 @@ import {
   importarJSON, renovar, validarLivro,
 } from './biblioteca';
 import {
-  UsuarioPublico, cadastrarConta, chaveDadosDoUsuario, entrarNaConta,
-  sairDaConta, temContas, usuarioDaSessao,
+  UsuarioPublico, agendarSalvarDados, buscarDados, cadastrarConta,
+  coletarDadosLegados, entrarNaConta, flushSalvarDados, sairDaConta,
+  usuarioDaSessao,
 } from './auth';
 
-// Base da chave de dados; o que vale é chaveDadosDoUsuario(CHAVE_BASE, id):
-// cada conta tem a própria estante/empréstimos, isolados dos outros.
-const CHAVE_BASE = 'fichario-biblioteca-v1';
+// Chaves legadas (pré-banco) só pra migrar os dados deste aparelho
+// pro banco na primeira entrada; depois, estante/empréstimos moram
+// no servidor, isolados por conta e sincronizados entre aparelhos.
+const CHAVE_BASE_LEGADA = 'fichario-biblioteca-v1';
+const CHAVE_USUARIOS_LEGADA = 'fichario-biblioteca:usuarios:v1';
+const CHAVE_SESSAO_LEGADA = 'fichario-biblioteca:sessao:v1';
 
 interface FormLivro {
   titulo: string; autor: string; ano: number | null; genero: string;
@@ -36,17 +40,19 @@ const formVazio = (): FormLivro => ({
 })
 export class AppComponent {
   readonly generos = GENEROS;
-  readonly hoje = hojeISO();
+  // Signal + relógio: app aberto virando a meia-noite não congela no ontem.
+  readonly hoje = signal(hojeISO());
   readonly formatarData = formatarData;
   readonly diasAtraso = diasAtraso;
   readonly diasFora = diasFora;
 
-  // Conta local: sem login, só a ficha de acesso aparece.
-  usuario = signal<UsuarioPublico | null>(usuarioDaSessao(localStorage));
+  // Conta no servidor: sem login, só a ficha de acesso aparece.
+  usuario = signal<UsuarioPublico | null>(null);
+  verificandoSessao = signal(true);
   // De quem é o acervo na tela — impede salvar a estante de uma conta
   // por cima da chave da outra na troca de login.
   private carregadoPara = signal<string | null>(null);
-  modoAuth = signal<'entrar' | 'criar'>(temContas(localStorage) ? 'entrar' : 'criar');
+  modoAuth = signal<'entrar' | 'criar'>('entrar');
   authNome = signal('');
   authEmail = signal('');
   authSenha = signal('');
@@ -72,7 +78,7 @@ export class AppComponent {
   prazoEmprestimo = signal(14);
   observacaoEmprestimo = signal('');
 
-  stats = computed(() => estatisticas(this.acervo(), this.hoje));
+  stats = computed(() => estatisticas(this.acervo(), this.hoje()));
   livrosVisiveis = computed(() =>
     filtrarLivros(this.acervo(), {
       busca: this.busca(),
@@ -80,7 +86,7 @@ export class AppComponent {
       status: this.filtroStatus(),
       situacao: this.filtroSituacao(),
       ordenacao: this.ordenacao(),
-    }, this.hoje),
+    }, this.hoje()),
   );
   emprestimosAtivos = computed(() =>
     this.acervo().emprestimos
@@ -93,41 +99,53 @@ export class AppComponent {
       .sort((a, b) => (b.devolvidoEm ?? '').localeCompare(a.devolvidoEm ?? '')),
   );
   atrasados = computed(() =>
-    this.emprestimosAtivos().filter((e) => estaAtrasado(e, this.hoje)),
+    this.emprestimosAtivos().filter((e) => estaAtrasado(e, this.hoje())),
   );
 
   constructor() {
+    setInterval(() => this.hoje.set(hojeISO()), 60_000);
     // Sessão ainda válida? Abre direto a estante daquela conta.
-    const atual = this.usuario();
-    if (atual) {
-      this.acervo.set(this.carregarDoUsuario(atual.id));
-      this.carregadoPara.set(atual.id);
-    }
+    void usuarioDaSessao()
+      .then(async (atual) => {
+        if (atual) {
+          await this.abrirEstante(atual);
+          this.usuario.set(atual);
+        }
+      })
+      .finally(() => this.verificandoSessao.set(false));
+    // Toda mudança salva no banco (debounce) — sincroniza entre aparelhos.
     effect(() => {
       const dono = this.usuario();
       if (!dono || this.carregadoPara() !== dono.id) return;
-      try {
-        localStorage.setItem(
-          chaveDadosDoUsuario(CHAVE_BASE, dono.id),
-          exportarJSON(this.acervo()),
-        );
-      } catch {
-        // storage cheio/indisponível: app continua em memória
-      }
+      agendarSalvarDados(JSON.parse(exportarJSON(this.acervo())) as unknown);
     });
   }
 
-  private carregarDoUsuario(usuarioId: string): Acervo {
+  /** Carrega a estante da conta do banco (legado deste aparelho migra). */
+  private async abrirEstante(usuario: UsuarioPublico): Promise<void> {
+    const legado = coletarDadosLegados(
+      localStorage, CHAVE_USUARIOS_LEGADA, CHAVE_SESSAO_LEGADA,
+      CHAVE_BASE_LEGADA, usuario.email,
+    );
+    let acervo: Acervo | null = null;
     try {
-      const bruto = localStorage.getItem(chaveDadosDoUsuario(CHAVE_BASE, usuarioId));
-      if (bruto) {
-        const resultado = importarJSON(bruto);
-        if (resultado.ok) return resultado.valor;
+      const remoto = await buscarDados<unknown>();
+      if (remoto) {
+        const resultado = importarJSON(JSON.stringify(remoto));
+        if (resultado.ok) acervo = resultado.valor;
+      }
+      if (!acervo && legado) {
+        const resultado = importarJSON(legado);
+        if (resultado.ok) acervo = resultado.valor;
       }
     } catch {
-      // cai nos exemplos
+      if (legado) {
+        const resultado = importarJSON(legado);
+        if (resultado.ok) acervo = resultado.valor;
+      }
     }
-    return acervoExemplo();
+    this.acervo.set(acervo ?? acervoExemplo());
+    this.carregadoPara.set(usuario.id);
   }
 
   // --- Conta: criar / entrar / sair ---
@@ -142,13 +160,13 @@ export class AppComponent {
     this.authErros.set([]);
     try {
       const resultado = this.modoAuth() === 'criar'
-        ? await cadastrarConta(localStorage, {
+        ? await cadastrarConta({
             nome: this.authNome(),
             email: this.authEmail(),
             senha: this.authSenha(),
             confirmacao: this.authConfirmacao(),
           })
-        : await entrarNaConta(localStorage, this.authEmail(), this.authSenha());
+        : await entrarNaConta(this.authEmail(), this.authSenha());
       if (!resultado.ok) {
         this.authErros.set(resultado.erros);
         return;
@@ -156,8 +174,7 @@ export class AppComponent {
       this.authSenha.set('');
       this.authConfirmacao.set('');
       // Abre SÓ a estante desta conta (conta nova: exemplos).
-      this.acervo.set(this.carregarDoUsuario(resultado.usuario.id));
-      this.carregadoPara.set(resultado.usuario.id);
+      await this.abrirEstante(resultado.usuario);
       this.usuario.set(resultado.usuario);
       this.aba.set('estante');
       this.avisar(`Bem-vindo(a) ao teu fichário, ${resultado.usuario.nome}!`);
@@ -168,8 +185,9 @@ export class AppComponent {
     }
   }
 
-  sair(): void {
-    sairDaConta(localStorage);
+  async sair(): Promise<void> {
+    try { await flushSalvarDados(); } catch { /* sai mesmo assim */ }
+    await sairDaConta();
     this.usuario.set(null);
     this.carregadoPara.set(null);
     this.modoAuth.set('entrar');
@@ -185,7 +203,7 @@ export class AppComponent {
   }
 
   estaAtrasado(e: Emprestimo): boolean {
-    return estaAtrasado(e, this.hoje);
+    return estaAtrasado(e, this.hoje());
   }
 
   rotuloStatus(status: StatusLeitura): string {
@@ -193,8 +211,8 @@ export class AppComponent {
   }
 
   estrelas(nota: number | null): string {
-    if (nota == null) return '';
-    const cheias = Math.round(nota);
+    if (nota == null || !Number.isFinite(nota)) return '';
+    const cheias = Math.min(5, Math.max(0, Math.round(nota)));
     return '★'.repeat(cheias) + '☆'.repeat(5 - cheias);
   }
 
@@ -216,6 +234,13 @@ export class AppComponent {
       return;
     }
     const acervo = this.acervo();
+    const isbnRepetido = dados.isbn.trim() !== '' &&
+      acervo.livros.some((l) => l.id !== this.editandoId() &&
+        l.isbn.replace(/[-\s]/g, '') === dados.isbn.replace(/[-\s]/g, ''));
+    if (isbnRepetido) {
+      this.avisar('Já existe um livro com esse ISBN na estante.', true);
+      return;
+    }
     if (this.editandoId()) {
       const id = this.editandoId()!;
       const atual = this.livroPorId(id);
@@ -227,12 +252,6 @@ export class AppComponent {
       });
       this.avisar(`Ficha de "${atualizado.titulo}" atualizada.`);
     } else {
-      const isbnRepetido = dados.isbn.trim() !== '' &&
-        acervo.livros.some((l) => l.isbn.replace(/[-\s]/g, '') === dados.isbn.replace(/[-\s]/g, ''));
-      if (isbnRepetido) {
-        this.avisar('Já existe um livro com esse ISBN na estante.', true);
-        return;
-      }
       const novo = criarLivro(dados, acervo.livros.length);
       this.acervo.set({ ...acervo, livros: [...acervo.livros, novo] });
       this.avisar(`"${novo.titulo}" entrou pra estante.`);
@@ -295,7 +314,7 @@ export class AppComponent {
     if (!livroId) return;
     const resultado = emprestar(
       this.acervo(), livroId, this.pessoaEmprestimo(),
-      Number(this.prazoEmprestimo()), this.hoje, this.observacaoEmprestimo(),
+      Number(this.prazoEmprestimo()), this.hoje(), this.observacaoEmprestimo(),
     );
     if (!resultado.ok) {
       this.avisar(resultado.erro, true);
@@ -308,14 +327,14 @@ export class AppComponent {
   }
 
   registrarDevolucao(emprestimo: Emprestimo): void {
-    const resultado = devolver(this.acervo(), emprestimo.id, this.hoje);
+    const resultado = devolver(this.acervo(), emprestimo.id, this.hoje());
     if (!resultado.ok) {
       this.avisar(resultado.erro, true);
       return;
     }
     this.acervo.set(resultado.valor);
     const livro = this.livroPorId(emprestimo.livroId);
-    const atraso = diasAtraso(emprestimo, this.hoje);
+    const atraso = diasAtraso(emprestimo, this.hoje());
     this.avisar(
       atraso > 0
         ? `"${livro?.titulo}" voltou com ${atraso} dia(s) de atraso. Antes tarde…`
@@ -324,7 +343,7 @@ export class AppComponent {
   }
 
   renovarPrazo(emprestimo: Emprestimo): void {
-    const resultado = renovar(this.acervo(), emprestimo.id, 14, this.hoje);
+    const resultado = renovar(this.acervo(), emprestimo.id, 14, this.hoje());
     if (!resultado.ok) {
       this.avisar(resultado.erro, true);
       return;
@@ -340,7 +359,7 @@ export class AppComponent {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `fichario-backup-${this.hoje}.json`;
+    a.download = `fichario-backup-${this.hoje()}.json`;
     a.click();
     URL.revokeObjectURL(url);
     this.avisar('Backup baixado. Guarda esse arquivo com carinho.');
@@ -350,6 +369,11 @@ export class AppComponent {
     const input = evento.target as HTMLInputElement;
     const arquivo = input.files?.[0];
     if (!arquivo) return;
+    if (arquivo.size > 5 * 1024 * 1024) {
+      this.avisar('Backup grande demais (máx. 5 MB).', true);
+      input.value = '';
+      return;
+    }
     arquivo.text().then((texto) => {
       const resultado = importarJSON(texto);
       if (!resultado.ok) {
@@ -359,7 +383,7 @@ export class AppComponent {
       if (!confirm('Importar substitui o acervo atual pelo do backup. Continuar?')) return;
       this.acervo.set(resultado.valor);
       this.avisar(`Backup importado: ${resultado.valor.livros.length} livro(s).`);
-    });
+    }).catch(() => this.avisar('Não consegui ler esse arquivo.', true));
     input.value = '';
   }
 

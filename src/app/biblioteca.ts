@@ -72,8 +72,18 @@ export function diferencaDias(de: string, ate: string): number {
   return Math.round((ms(ate) - ms(de)) / 86_400_000);
 }
 
+/** Data ISO de verdade (AAAA-MM-DD e dia que existe no calendário). */
+export function dataISOValida(iso: unknown): iso is string {
+  if (typeof iso !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return false;
+  const [ano, mes, dia] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const d = new Date(Date.UTC(ano, mes - 1, dia));
+  return d.getUTCFullYear() === ano && d.getUTCMonth() === mes - 1 && d.getUTCDate() === dia;
+}
+
 export function formatarData(iso: string | null): string {
-  if (!iso) return '—';
+  if (!iso || !dataISOValida(iso.slice(0, 10))) return '—';
   const [ano, mes, dia] = iso.slice(0, 10).split('-');
   return `${dia}/${mes}/${ano}`;
 }
@@ -122,13 +132,16 @@ export function validarLivro(l: Partial<Livro>, anoAtual = new Date().getFullYea
   if (!l.titulo?.trim()) erros.push({ campo: 'titulo', mensagem: 'Título é obrigatório.' });
   if ((l.titulo?.trim().length ?? 0) > 200) erros.push({ campo: 'titulo', mensagem: 'Título longo demais (máx. 200).' });
   if (!l.autor?.trim()) erros.push({ campo: 'autor', mensagem: 'Autor é obrigatório.' });
-  if (l.ano != null && (l.ano < 1000 || l.ano > anoAtual + 1)) {
+  if ((l.autor?.trim().length ?? 0) > 120) erros.push({ campo: 'autor', mensagem: 'Autor longo demais (máx. 120).' });
+  if ((l.resenha?.length ?? 0) > 2000) erros.push({ campo: 'resenha', mensagem: 'Resenha longa demais (máx. 2000).' });
+  // NaN/texto passava batido nas comparações (< e > com NaN é false).
+  if (l.ano != null && (!Number.isInteger(l.ano) || l.ano < 1000 || l.ano > anoAtual + 1)) {
     erros.push({ campo: 'ano', mensagem: `Ano deve ficar entre 1000 e ${anoAtual + 1}.` });
   }
-  if (l.paginas != null && (l.paginas < 1 || l.paginas > 50_000)) {
+  if (l.paginas != null && (!Number.isInteger(l.paginas) || l.paginas < 1 || l.paginas > 50_000)) {
     erros.push({ campo: 'paginas', mensagem: 'Páginas deve ficar entre 1 e 50000.' });
   }
-  if (l.nota != null && (l.nota < 0 || l.nota > 5)) {
+  if (l.nota != null && (!Number.isFinite(l.nota) || l.nota < 0 || l.nota > 5)) {
     erros.push({ campo: 'nota', mensagem: 'Nota deve ficar entre 0 e 5.' });
   }
   if (l.isbn && !isbnValido(l.isbn)) {
@@ -141,19 +154,26 @@ export function validarLivro(l: Partial<Livro>, anoAtual = new Date().getFullYea
 }
 
 export function criarLivro(dados: Partial<Livro>, indiceCor = 0): Livro {
+  // Tipo errado vindo de backup (titulo: 123) não pode lançar exceção:
+  // o que não é texto vira vazio e a validação aponta o erro.
+  const texto = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  const indice = Number.isFinite(indiceCor)
+    ? ((Math.floor(indiceCor) % CORES_LOMBADA.length) + CORES_LOMBADA.length) % CORES_LOMBADA.length
+    : 0;
   return {
-    id: dados.id ?? novoId(),
-    titulo: dados.titulo?.trim() ?? '',
-    autor: dados.autor?.trim() ?? '',
-    ano: dados.ano ?? null,
-    genero: dados.genero?.trim() || 'Outro',
-    isbn: dados.isbn?.trim() ?? '',
-    paginas: dados.paginas ?? null,
+    id: typeof dados.id === 'string' && dados.id ? dados.id : novoId(),
+    titulo: texto(dados.titulo),
+    autor: texto(dados.autor),
+    ano: typeof dados.ano === 'number' ? dados.ano : null,
+    genero: texto(dados.genero) || 'Outro',
+    isbn: texto(dados.isbn),
+    paginas: typeof dados.paginas === 'number' ? dados.paginas : null,
     status: dados.status ?? 'quero-ler',
-    nota: dados.status === 'lido' ? (dados.nota ?? null) : null,
-    resenha: dados.resenha?.trim() ?? '',
-    corLombada: dados.corLombada ?? CORES_LOMBADA[indiceCor % CORES_LOMBADA.length],
-    criadoEm: dados.criadoEm ?? new Date().toISOString(),
+    nota: dados.status === 'lido' && typeof dados.nota === 'number' ? dados.nota : null,
+    resenha: texto(dados.resenha),
+    corLombada: typeof dados.corLombada === 'string' && /^#[0-9a-fA-F]{6}$/.test(dados.corLombada)
+      ? dados.corLombada : CORES_LOMBADA[indice],
+    criadoEm: typeof dados.criadoEm === 'string' && dados.criadoEm ? dados.criadoEm : new Date().toISOString(),
   };
 }
 
@@ -170,7 +190,8 @@ export function estaEmprestado(emprestimos: Emprestimo[], livroId: string): bool
 /** Dias de atraso (0 se em dia ou já devolvido no prazo). */
 export function diasAtraso(e: Emprestimo, hoje = hojeISO()): number {
   const referencia = e.devolvidoEm ?? hoje;
-  return Math.max(0, diferencaDias(e.devolucaoPrevista, referencia));
+  const dias = diferencaDias(e.devolucaoPrevista, referencia);
+  return Number.isFinite(dias) ? Math.max(0, dias) : 0;
 }
 
 export function estaAtrasado(e: Emprestimo, hoje = hojeISO()): boolean {
@@ -179,7 +200,8 @@ export function estaAtrasado(e: Emprestimo, hoje = hojeISO()): boolean {
 
 /** Dias que o livro ficou (ou está) fora. */
 export function diasFora(e: Emprestimo, hoje = hojeISO()): number {
-  return Math.max(0, diferencaDias(e.emprestadoEm, e.devolvidoEm ?? hoje));
+  const dias = diferencaDias(e.emprestadoEm, e.devolvidoEm ?? hoje);
+  return Number.isFinite(dias) ? Math.max(0, dias) : 0;
 }
 
 export type Resultado<T> = { ok: true; valor: T } | { ok: false; erro: string };
@@ -381,28 +403,64 @@ export function importarJSON(texto: string): Resultado<Acervo> {
     return { ok: false, erro: 'Backup sem listas de livros/empréstimos.' };
   }
   const livros: Livro[] = [];
+  const idsLivros = new Set<string>();
   for (const bruto of obj.livros) {
-    const livro = criarLivro(bruto as Partial<Livro>);
+    if (!bruto || typeof bruto !== 'object') {
+      return { ok: false, erro: 'Livro inválido no backup (formato quebrado).' };
+    }
+    const brutoLivro = bruto as Partial<Livro>;
+    if ((brutoLivro.ano !== undefined && brutoLivro.ano !== null && typeof brutoLivro.ano !== 'number') ||
+        (brutoLivro.paginas !== undefined && brutoLivro.paginas !== null && typeof brutoLivro.paginas !== 'number') ||
+        (brutoLivro.nota !== undefined && brutoLivro.nota !== null && typeof brutoLivro.nota !== 'number')) {
+      return { ok: false, erro: 'Livro inválido no backup (ano/páginas/nota não são número).' };
+    }
+    const livro = criarLivro(brutoLivro);
     const erros = validarLivro(livro);
     if (erros.length) {
       return { ok: false, erro: `Livro inválido no backup (${livro.titulo || 'sem título'}): ${erros[0].mensagem}` };
     }
+    if (idsLivros.has(livro.id)) {
+      return { ok: false, erro: `Backup com livro duplicado (id ${livro.id}).` };
+    }
+    idsLivros.add(livro.id);
     livros.push(livro);
   }
-  const idsLivros = new Set(livros.map((l) => l.id));
   const emprestimos: Emprestimo[] = [];
+  const idsEmprestimos = new Set<string>();
+  const ativosPorLivro = new Set<string>();
   for (const bruto of obj.emprestimos as Emprestimo[]) {
-    if (!bruto || typeof bruto !== 'object' || !idsLivros.has(bruto.livroId) || !bruto.pessoa?.trim()) {
+    if (!bruto || typeof bruto !== 'object' || !idsLivros.has(bruto.livroId) ||
+        typeof bruto.pessoa !== 'string' || !bruto.pessoa.trim()) {
       return { ok: false, erro: 'Empréstimo inválido no backup (livro ou pessoa faltando).' };
     }
+    if (!dataISOValida(bruto.emprestadoEm) || !dataISOValida(bruto.devolucaoPrevista) ||
+        (bruto.devolvidoEm !== null && bruto.devolvidoEm !== undefined && !dataISOValida(bruto.devolvidoEm))) {
+      return { ok: false, erro: 'Empréstimo inválido no backup (data quebrada).' };
+    }
+    if (diferencaDias(bruto.emprestadoEm, bruto.devolucaoPrevista) < 0 ||
+        (bruto.devolvidoEm && diferencaDias(bruto.emprestadoEm, bruto.devolvidoEm) < 0)) {
+      return { ok: false, erro: 'Empréstimo inválido no backup (devolução antes do empréstimo).' };
+    }
+    const id = typeof bruto.id === 'string' && bruto.id ? bruto.id : novoId();
+    if (idsEmprestimos.has(id)) {
+      return { ok: false, erro: 'Backup com empréstimo duplicado.' };
+    }
+    idsEmprestimos.add(id);
+    if (!bruto.devolvidoEm) {
+      // Um livro não pode estar emprestado pra duas pessoas ao mesmo tempo.
+      if (ativosPorLivro.has(bruto.livroId)) {
+        return { ok: false, erro: 'Backup com o mesmo livro emprestado duas vezes.' };
+      }
+      ativosPorLivro.add(bruto.livroId);
+    }
     emprestimos.push({
-      id: bruto.id ?? novoId(),
+      id,
       livroId: bruto.livroId,
       pessoa: bruto.pessoa.trim(),
       emprestadoEm: bruto.emprestadoEm,
       devolucaoPrevista: bruto.devolucaoPrevista,
       devolvidoEm: bruto.devolvidoEm ?? null,
-      observacao: bruto.observacao ?? '',
+      observacao: typeof bruto.observacao === 'string' ? bruto.observacao : '',
     });
   }
   return { ok: true, valor: { versao: 1, livros, emprestimos } };

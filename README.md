@@ -3,8 +3,8 @@
 Catálogo da sua biblioteca com **ficha de empréstimo de verdade**: quem
 pegou, quando sai, quando volta, quem tá atrasado (carimbo vermelho na
 ficha e aviso no topo). Feito em **Angular 20 + TypeScript** (standalone,
-signals, zoneless), sem backend — os dados ficam no `localStorage` do
-navegador, com exportação/importação de backup JSON.
+signals, zoneless), com conta e dados no servidor (banco em Blob
+privado, sincronizando entre aparelhos) e backup JSON exportável.
 
 A identidade visual é de **ficha de biblioteca antiga**: papel creme
 pautado, tinta azul-marinho, placa de madeira, lombadas coloridas e
@@ -52,9 +52,9 @@ empréstimo em dia, um atrasado e uma devolução registrada — apaga sem dó
 A regra de negócio mora em `src/app/biblioteca.ts`: funções puras e
 imutáveis (`emprestar`, `devolver`, `renovar`, `filtrarLivros`,
 `estatisticas`, validação de ISBN…), sem Angular e sem `localStorage`.
-O componente (`app.component.ts`) só segura signals, persiste no
-`localStorage` via `effect` e renderiza. Isso deixa a lógica testável
-sem subir o framework.
+O componente (`app.component.ts`) só segura signals, persiste na conta
+via `effect` (API do banco, com debounce) e renderiza. Isso deixa a
+lógica testável sem subir o framework.
 
 ## Como testar
 
@@ -72,10 +72,8 @@ inválido, acervo de exemplo.
 
 ## Limites honestos
 
-- Dados **só neste navegador**: limpar dados do site apaga tudo — usa o
-  backup JSON
-- Sem conta, sem sincronização entre aparelhos, sem capa automática nem
-  consulta de ISBN online
+- Sem capa automática nem consulta de ISBN online; backup JSON continua
+  valendo como cópia extra
 - Um exemplar por ficha: dois exemplares do mesmo livro = duas fichas
 
 ## Conta e isolamento por leitor
@@ -83,21 +81,25 @@ inválido, acervo de exemplo.
 - **Criar conta / entrar** (nome, e-mail, senha) na "ficha de leitor",
   na mesma identidade de papel pautado e carimbo. Sem login, a estante
   não abre.
-- Senha **nunca em texto puro**: PBKDF2-HMAC-SHA256 via WebCrypto, salt
-  aleatório por conta, 120 mil iterações; sessão com token aleatório e
-  expiração de 7 dias; erro de login genérico.
+- Senha **nunca em texto puro**: hash scrypt com salt por conta no
+  servidor; sessão em cookie HttpOnly, 7 dias; erro de login genérico.
 - **Cada conta vê só a própria biblioteca**: livros e empréstimos ficam
-  numa chave de `localStorage` por usuário (`...:u:<id>`). Conta nova
-  começa com os clássicos de exemplo; exportar/importar backup continua
-  valendo só pra conta logada.
-- Testes de auth/isolamento em `src/app/auth.test.ts` (cadastro,
-  duplicado, senha errada, expiração, hash sem texto puro, isolamento).
+  no banco, isolados por conta e sincronizados entre aparelhos. Conta
+  nova começa com os clássicos de exemplo; dados legados deste aparelho
+  migram na primeira entrada com o mesmo e-mail.
+- Testes em `src/app/auth.test.ts` e `src/app/banco.test.ts`.
 
-### Limites honestos da conta local
+## Banco de dados (gratuito) e sincronização
 
-É conta **local, sem servidor**: isola contas neste navegador, não é
-autenticação de produção. Quem tem acesso ao aparelho/DevTools lê o
-`localStorage` (os dados não são criptografados; o hash protege a senha,
-não os dados), não há recuperação de senha nem sincronização entre
-aparelhos, e dados salvos antes das contas (chave antiga, sem dono) não
-são migrados. Produção de verdade pediria backend com sessões no servidor.
+Conta, sessão e dados por conta moram no servidor, num documento JSON
+em **Vercel Blob privado** (mesmo padrão do mini-SIEM/encurtador/uptime):
+senha só como hash scrypt com salt, sessão em cookie HttpOnly (no banco
+fica só o hash do token, 7 dias), escrita condicional por ETag com
+retry em conflito. É isso que sincroniza entre celular e PC — o
+`localStorage` só guarda preferência/rascunho e, na primeira entrada
+com o mesmo e-mail, os dados legados deste aparelho migram pro banco
+(as chaves antigas são apagadas). Sem `BLOB_READ_WRITE_TOKEN` (dev
+local), o banco cai pra arquivo em `/tmp` e o `GET /api/saude` avisa
+(`armazenamento`/`persistente`). Limite honesto: Blob não é Postgres —
+é um documento por projeto, ótimo pra escala de portfólio; sem
+recuperação de senha por e-mail.

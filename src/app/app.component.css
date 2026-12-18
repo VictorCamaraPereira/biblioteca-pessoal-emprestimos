@@ -131,3 +131,5 @@ footer { text-align: center; margin-top: 30px; color: #4c3d28; }
 .form-acesso button[type='submit'] { padding: 11px 16px; font-size: 16px; }
 .form-acesso button[type='submit']:disabled { opacity: .65; cursor: wait; }
 .acesso-miudo { margin: 14px 0 0; text-align: center; }
+
+@media (max-width: 700px) { input, select, textarea { font-size: 16px; } }

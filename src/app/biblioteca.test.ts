@@ -287,3 +287,31 @@ describe('acervo de exemplo', () => {
     expect(ex.emprestimos.filter((e) => e.devolvidoEm !== null)).toHaveLength(1);
   });
 });
+
+describe('regressões QA 18/12 (backup quebrado não crasha nem entra)', () => {
+  const livroOk = { id: '1', titulo: 'X', autor: 'Y' };
+  it('pessoa/título com tipo errado vira erro, não exceção', () => {
+    expect(importarJSON(JSON.stringify({ livros: [livroOk], emprestimos: [
+      { id: 'e1', livroId: '1', pessoa: 123, emprestadoEm: '2026-01-01', devolucaoPrevista: '2026-01-15', devolvidoEm: null },
+    ] })).ok).toBe(false);
+    expect(importarJSON(JSON.stringify({ livros: [{ id: '1', titulo: 123, autor: 'Y' }], emprestimos: [] })).ok).toBe(false);
+  });
+  it('ano/páginas texto e NaN são recusados', () => {
+    expect(importarJSON(JSON.stringify({ livros: [{ ...livroOk, ano: 'abc' }], emprestimos: [] })).ok).toBe(false);
+    expect(validarLivro({ titulo: 'X', autor: 'Y', ano: Number.NaN, paginas: Number.NaN, nota: Number.NaN }).length).toBe(3);
+  });
+  it('datas lixo, duplicados e livro emprestado 2x são recusados', () => {
+    const emp = { id: 'e1', livroId: '1', pessoa: 'Ana', emprestadoEm: 'banana', devolucaoPrevista: 'ontem', devolvidoEm: null };
+    expect(importarJSON(JSON.stringify({ livros: [livroOk], emprestimos: [emp] })).ok).toBe(false);
+    expect(importarJSON(JSON.stringify({ livros: [livroOk, livroOk], emprestimos: [] })).ok).toBe(false);
+    const ativo = { ...emp, emprestadoEm: '2026-01-01', devolucaoPrevista: '2026-01-15' };
+    expect(importarJSON(JSON.stringify({ livros: [livroOk], emprestimos: [ativo, { ...ativo, id: 'e2', pessoa: 'Bia' }] })).ok).toBe(false);
+    expect(importarJSON(JSON.stringify({ livros: [livroOk], emprestimos: [
+      { ...ativo, devolucaoPrevista: '2025-12-31' },
+    ] })).ok).toBe(false);
+  });
+  it('formatarData de lixo não inventa data', () => {
+    expect(formatarData('banana')).toBe('—');
+    expect(formatarData('2026-02-31')).toBe('—');
+  });
+});

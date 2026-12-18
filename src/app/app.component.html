@@ -13,7 +13,9 @@
   }
 </header>
 
-@if (!usuario()) {
+@if (verificandoSessao()) {
+  <main><p>Conferindo tua sessão…</p></main>
+} @else if (!usuario()) {
   <main>
     <section class="ficha-larga ficha-acesso" aria-label="Entrar ou criar conta">
       <h2>{{ modoAuth() === 'criar' ? 'Ficha de leitor novo' : 'Apresenta tua ficha, leitor' }}</h2>
@@ -57,8 +59,8 @@
         </button>
       </form>
       <p class="miudo acesso-miudo">
-        Conta local, sem servidor: fica só neste navegador e a senha é
-        guardada só como hash (PBKDF2 com salt) — nada de senha em texto puro.
+        Conta no servidor: tua estante sincroniza entre celular e PC, e a senha
+        é guardada só como hash com salt — nada de senha em texto puro.
       </p>
     </section>
   </main>
@@ -70,7 +72,7 @@
       {{ atrasados().length }} livro(s) passaram do prazo:
       @for (e of atrasados(); track e.id) {
         <strong>{{ livroPorId(e.livroId)?.titulo }}</strong> com {{ e.pessoa }}
-        ({{ diasAtraso(e, hoje) }} dia(s)){{ $last ? '.' : ' · ' }}
+        ({{ diasAtraso(e, hoje()) }} dia(s)){{ $last ? '.' : ' · ' }}
       }
     </div>
   }
@@ -159,7 +161,7 @@
                 </span>
                 <span>com <strong>{{ ativo.pessoa }}</strong> desde {{ formatarData(ativo.emprestadoEm) }},
                   volta {{ formatarData(ativo.devolucaoPrevista) }}
-                  @if (estaAtrasado(ativo)) { ({{ diasAtraso(ativo, hoje) }} dia(s) de atraso) }
+                  @if (estaAtrasado(ativo)) { ({{ diasAtraso(ativo, hoje()) }} dia(s) de atraso) }
                 </span>
               </div>
             } @else {
@@ -227,7 +229,7 @@
                 <td>{{ formatarData(e.devolucaoPrevista) }}</td>
                 <td>
                   @if (estaAtrasado(e)) {
-                    <span class="carimbo vermelho">{{ diasAtraso(e, hoje) }}d atraso</span>
+                    <span class="carimbo vermelho">{{ diasAtraso(e, hoje()) }}d atraso</span>
                   } @else {
                     <span class="carimbo verde">em dia</span>
                   }
@@ -255,10 +257,10 @@
                 <td>{{ e.pessoa }}</td>
                 <td>{{ formatarData(e.emprestadoEm) }}</td>
                 <td>{{ formatarData(e.devolvidoEm) }}</td>
-                <td>{{ diasFora(e, hoje) }} dia(s)</td>
+                <td>{{ diasFora(e, hoje()) }} dia(s)</td>
                 <td>
-                  @if (diasAtraso(e, hoje) > 0) {
-                    <span class="carimbo vermelho">voltou {{ diasAtraso(e, hoje) }}d tarde</span>
+                  @if (diasAtraso(e, hoje()) > 0) {
+                    <span class="carimbo vermelho">voltou {{ diasAtraso(e, hoje()) }}d tarde</span>
                   } @else {
                     <span class="carimbo verde">no prazo</span>
                   }
@@ -327,7 +329,7 @@
   }
 
   <footer>
-    <p>Dados guardados só neste navegador (localStorage), isolados por conta. Backup é vida:</p>
+    <p>Dados guardados na tua conta no servidor, sincronizados entre aparelhos. Backup continua sendo vida:</p>
     <div class="acoes centro">
       <button (click)="exportar()">Exportar backup JSON</button>
       <label class="botao-arquivo">
